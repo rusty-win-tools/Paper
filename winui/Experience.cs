@@ -20,13 +20,17 @@ public sealed partial class MainWindow
     private enum Desk { Edit, Fields, Sign, Read, Pages, Export }
 
     private readonly Grid paperDesk = new();
-    private readonly ProgressBar paperBusy = new() { IsIndeterminate = true, Width = 114, VerticalAlignment = VerticalAlignment.Center };
+    private readonly ProgressBar paperBusy = new() { IsIndeterminate = true, Width = 84, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock progressLabel = Caption("");
-    private readonly ScrollViewer inspector = new() { Padding = new Thickness(0, 0, 12, 12) };
+    private readonly ScrollViewer inspector = new() { Padding = new Thickness(14, 12, 18, 12), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly Grid workspace = new();
+    private readonly ScrollViewer start = new() { HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+    private readonly Panel fileActions = RustyUi.Toolbar();
+    private Button saveCopy = new();
     private Grid progressStrip = new();
     private Button cancelTask = new();
     private readonly ContentControl paperToolbar = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly StackPanel tools = new() { Spacing = 12 };
+    private readonly StackPanel tools = new() { Spacing = 10 };
     private readonly Image sheet = new() { Stretch = Stretch.Fill };
     private readonly Canvas overlay = new() { Background = new SolidColorBrush(Colors.Transparent) };
     private readonly Grid surface = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -37,14 +41,15 @@ public sealed partial class MainWindow
         HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
     };
     private readonly TextBox wording = new() { Header = "Text to place", AcceptsReturn = true, MaxHeight = 130, MaxLength = 4000, TextWrapping = TextWrapping.Wrap };
-    private readonly NumberBox fontPoints = new() { Header = "Size (pt)", Minimum = 5, Maximum = 120, Value = 14, Width = 96 };
-    private readonly NumberBox penPoints = new() { Header = "Stroke (pt)", Minimum = .4, Maximum = 12, Value = 2, Width = 96 };
+    private readonly NumberBox fontPoints = new() { Header = "Size (pt)", Minimum = 5, Maximum = 120, Value = 14, MinWidth = 0 };
+    private readonly NumberBox penPoints = new() { Header = "Stroke (pt)", Minimum = .4, Maximum = 12, Value = 2, MinWidth = 0 };
     private readonly CheckBox strong = new() { Content = "Bold", VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly ComboBox ink = new() { Header = "Ink", ItemsSource = new[] { "Black", "Blue", "Red", "Green" }, SelectedIndex = 0 };
-    private readonly TextBox recognized = new() { Header = "Page text", AcceptsReturn = true, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 260 };
+    private readonly ComboBox ink = new() { Header = "Ink", ItemsSource = new[] { "Black", "Blue", "Red", "Green" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private Grid markStyle = new();
+    private readonly TextBox recognized = new() { Header = "Page text", AcceptsReturn = true, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MinHeight = 112, MaxHeight = 260 };
     private readonly TextBox searchText = new() { Header = "Find on recognized pages", PlaceholderText = "Type a phrase and press Enter", MaxLength = 256 };
     private readonly TextBox copyName = new() { Header = "New file name (without .pdf)", MaxLength = 180 };
-    private readonly ComboBox recognitionLanguage = new() { Header = "OCR language" };
+    private readonly ComboBox recognitionLanguage = new() { Header = "OCR language", HorizontalAlignment = HorizontalAlignment.Stretch };
     private Grid? activeDesk;
     private Desk activeMode;
     private JsonElement info;
@@ -76,7 +81,70 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+    private static TextBlock Note(string text)
+    {
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        return note;
+    }
+
+    private void SetupWorkspace()
+    {
+        var preview = RustyUi.Inset(viewport);
+        preview.Padding = new Thickness(0);
+        inspector.Content = tools;
+        var panel = Card(inspector);
+        panel.Padding = new Thickness(0);
+        workspace.ColumnDefinitions.Add(new());
+        workspace.ColumnDefinitions.Add(new());
+        workspace.RowDefinitions.Add(new());
+        workspace.RowDefinitions.Add(new());
+        workspace.Children.Add(preview);
+        workspace.Children.Add(panel);
+
+        // Both panes need a finite viewport, including when the tools sit below the sheet.
+        void Fit(double width)
+        {
+            bool stacked = width < 662;
+            workspace.ColumnSpacing = stacked ? 0 : 12;
+            workspace.RowSpacing = stacked ? 12 : 0;
+            workspace.ColumnDefinitions[1].Width = new GridLength(stacked ? 0 : Math.Clamp(width * .35, 306, 390));
+            workspace.RowDefinitions[1].Height = stacked ? new GridLength(.8, GridUnitType.Star) : new GridLength(0);
+            Grid.SetRow(panel, stacked ? 1 : 0);
+            Grid.SetColumn(panel, stacked ? 0 : 1);
+        }
+        Fit(900);
+        workspace.SizeChanged += (_, args) => Fit(args.NewSize.Width);
+        Grid.SetRow(workspace, 2);
+        Grid.SetRow(start, 2);
+        paperDesk.Children.Add(workspace);
+        paperDesk.Children.Add(start);
+        markStyle = RustyUi.Cells((new StackPanel { Children = { fontPoints, penPoints } }, 1), (ink, 1.15));
+    }
+
+    private void ShowStart()
+    {
+        string instruction = activeMode switch
+        {
+            Desk.Fields => "Choose a form to fill in its fields or search for one by name.",
+            Desk.Sign => "Open a PDF to sign a page or cover sensitive information in a flat copy.",
+            Desk.Read => "Open a PDF to recognize text on this PC, search it or save it as a text file.",
+            Desk.Pages => "Open a PDF to rearrange, rotate or number its pages.",
+            Desk.Export => "Open a PDF to save a separate copy. Your original stays unchanged.",
+            _ => "Open a PDF to enter text, check boxes or draw directly on a page."
+        };
+        var choose = ActionButton("Open PDF…", OpenPdfAsync, true);
+        choose.HorizontalAlignment = HorizontalAlignment.Center;
+        ToolTipService.SetToolTip(choose, "Open a PDF (Ctrl+O)");
+        var hint = Note("One unencrypted PDF at a time · Up to 128 MiB and 500 pages. Edits stay in memory until you save a copy.");
+        hint.TextAlignment = TextAlignment.Center;
+        start.Content = new StackPanel
+        {
+            MaxWidth = 450, Spacing = 14, Padding = new Thickness(12),
+            Children = { RustyUi.Empty("\uEA90", "Drop a local PDF here", instruction), choose, hint }
+        };
+    }
 
     private void BuildPages()
     {
@@ -115,18 +183,16 @@ public sealed partial class MainWindow
             cancelTask.Visibility = Visibility.Collapsed;
         });
         cancelTask.Visibility = Visibility.Collapsed;
+        progressLabel.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetName(paperBusy, "Processing PDF");
         progressStrip = Row(paperBusy, progressLabel, cancelTask);
         progressStrip.Visibility = Visibility.Collapsed;
         paperDesk.RowDefinitions.Add(new() { Height = GridLength.Auto });
         paperDesk.RowDefinitions.Add(new() { Height = GridLength.Auto });
         paperDesk.RowDefinitions.Add(new());
-        paperDesk.ColumnDefinitions.Add(new());
-        paperDesk.ColumnDefinitions.Add(new() { Width = new GridLength(296) });
-        paperDesk.RowSpacing = 8;
-        paperDesk.ColumnSpacing = 14;
-        Grid.SetColumnSpan(paperToolbar, 2);
+        paperToolbar.Margin = new Thickness(0, 0, 0, 10);
         Grid.SetRow(progressStrip, 1);
-        Grid.SetColumnSpan(progressStrip, 2);
+        progressStrip.Margin = new Thickness(0, 0, 0, 8);
         surface.Children.Add(sheet);
         surface.Children.Add(overlay);
         viewport.Content = surface;
@@ -147,23 +213,17 @@ public sealed partial class MainWindow
         SetupPad();
         AutomationProperties.SetName(sheet, "PDF page with current edits");
         AutomationProperties.SetName(overlay, "Drag to draw on the page");
-        var preview = Card(viewport);
-        preview.Padding = new Thickness(0);
-        Grid.SetRow(preview, 2);
-        inspector.Content = tools;
-        Grid.SetColumn(inspector, 1);
-        Grid.SetRow(inspector, 2);
         paperDesk.Children.Add(paperToolbar);
         paperDesk.Children.Add(progressStrip);
-        paperDesk.Children.Add(preview);
-        paperDesk.Children.Add(inspector);
+        SetupWorkspace();
+        saveCopy = ActionButton("Save a copy", () => { GoTo((int)Desk.Export); return Task.CompletedTask; }, true);
+        fileActions.Children.Add(ActionButton("Open PDF…", OpenPdfAsync));
+        fileActions.Children.Add(ActionButton("Close PDF", ClosePdfAsync));
+        fileActions.Children.Add(saveCopy);
 
         void Register(Desk mode, string title, string glyph)
         {
             var slot = new Grid();
-            var actions = Line(ActionButton("Open PDF…", OpenPdfAsync, true),
-                ActionButton("Close PDF", ClosePdfAsync),
-                ActionButton("Save a copy", () => { GoTo((int)Desk.Export); return Task.CompletedTask; }));
             AddPage(title, glyph, slot, async () =>
             {
                 if (HasDraft)
@@ -186,7 +246,7 @@ public sealed partial class MainWindow
                 slot.Children.Add(paperDesk);
                 inspector.ChangeView(null, 0, null);
                 RefreshDesk();
-            }, actions);
+            }, fileActions);
         }
         Register(Desk.Edit, "Fill & edit", "\uE70F");
         Register(Desk.Fields, "Form fields", "\uE9D5");
@@ -338,26 +398,19 @@ public sealed partial class MainWindow
         editor = null;
         tools.Children.Clear();
         overlay.Children.Clear();
+        fileActions.Visibility = paperToolbar.Visibility = workspace.Visibility = ShowIf(HasPdf);
+        saveCopy.Visibility = ShowIf(activeMode != Desk.Export);
+        start.Visibility = ShowIf(!HasPdf);
         if (!HasPdf)
         {
             paperToolbar.Content = null;
-            surface.Visibility = Visibility.Collapsed;
-            tools.Children.Add(Heading("Start with a local PDF"));
-            tools.Children.Add(Note("Fill documents, add a handwritten signature or cover sensitive text. No uploads. The original is never overwritten."));
-            tools.Children.Add(ActionButton("Choose a PDF…", OpenPdfAsync, true));
-            tools.Children.Add(Note("Use a regular, unencrypted PDF up to 128 MiB and 500 pages. Edits stay in memory until you save a copy. Closing the window discards them."));
-            viewport.Background = null;
-            viewport.Content = new StackPanel
-            {
-                Spacing = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                Children = { new FontIcon { Glyph = "\uEA90", FontSize = 68 }, Heading("No document open") }
-            };
+            ShowStart();
             return;
         }
-        surface.Visibility = Visibility.Visible;
-        viewport.Content = surface;
-        var number = new NumberBox { Minimum = 1, Maximum = PageCount, Value = PageIndex + 1, Width = 76, SmallChange = 1 };
+        start.Content = null;
+        var number = new NumberBox { Minimum = 1, Maximum = PageCount, Value = PageIndex + 1, Width = 74, MinWidth = 0, SmallChange = 1 };
         AutomationProperties.SetName(number, "Page number, press Enter to go");
+        ToolTipService.SetToolTip(number, "Enter a page number and press Enter");
         number.KeyDown += async (_, args) =>
         {
             if (args.Key == VirtualKey.Enter && double.IsFinite(number.Value))
@@ -370,22 +423,37 @@ public sealed partial class MainWindow
             button.Click += async (_, _) => await GuardAsync(action);
             return button;
         }
-        var navigate = Line(Command("\uE76B", "Previous page", () => GoPageAsync(PageIndex - 1), PageIndex > 0),
+        var navigate = Line(Command("\uE76B", "Previous page (Page Up)", () => GoPageAsync(PageIndex - 1), PageIndex > 0),
             number, new TextBlock { Text = $"of {PageCount}", VerticalAlignment = VerticalAlignment.Center },
-            Command("\uE76C", "Next page", () => GoPageAsync(PageIndex + 1), PageIndex + 1 < PageCount));
-        zoomValue = Caption("");
-        zoomValue.VerticalAlignment = VerticalAlignment.Center;
-        var commands = Line(
-            Command("\uE7A7", "Undo edit", () => ApplyAsync(new { op = "undo" }), info.GetProperty("undo").GetBoolean()),
-            Command("\uE7A6", "Redo edit", () => ApplyAsync(new { op = "redo" }), info.GetProperty("redo").GetBoolean()),
+            Command("\uE76C", "Next page (Page Down)", () => GoPageAsync(PageIndex + 1), PageIndex + 1 < PageCount));
+        zoomValue = RustyUi.Cell($"{magnification:P0}", numeric: true);
+        zoomValue.MinWidth = 48;
+        ToolTipService.SetToolTip(zoomValue, "Zoom relative to fit page");
+        var history = Line(
+            Command("\uE7A7", "Undo edit (Ctrl+Z)", () => ApplyAsync(new { op = "undo" }), info.GetProperty("undo").GetBoolean()),
+            Command("\uE7A6", "Redo edit (Ctrl+Y)", () => ApplyAsync(new { op = "redo" }), info.GetProperty("redo").GetBoolean()));
+        var zoom = Line(
             Command("\uE71F", "Zoom out", () => ZoomAsync(.8)),
             zoomValue,
             Command("\uE9A6", "Fit page", () => ZoomAsync(0)),
             Command("\uE8A3", "Zoom in", () => ZoomAsync(1.25)));
-        var name = Caption((dirty ? "• " : "") + FileName);
-        name.VerticalAlignment = VerticalAlignment.Center;
+        var name = new TextBlock { Text = FileName, IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis };
         ToolTipService.SetToolTip(name, info.GetProperty("path").GetString());
-        paperToolbar.Content = Row(navigate, name, commands);
+        var document = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        document.ColumnDefinitions.Add(new());
+        document.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        document.Children.Add(name);
+        if (dirty)
+        {
+            var unsaved = RustyUi.Badge("Unsaved");
+            unsaved.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(unsaved, 1);
+            document.Children.Add(unsaved);
+        }
+        var commands = RustyUi.Toolbar(navigate, history, zoom);
+        commands.HorizontalAlignment = HorizontalAlignment.Right;
+        paperToolbar.Content = RustyUi.Pair(document, commands, 720, .42);
         switch (activeMode)
         {
             case Desk.Edit: BuildMarkTools(false); break;

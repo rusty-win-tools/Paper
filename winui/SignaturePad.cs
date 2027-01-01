@@ -108,7 +108,7 @@ public sealed partial class MainWindow
         PaintPad();
         tools.Children.Add(Heading("Signature pad"));
         tools.Children.Add(signatureBox);
-        tools.Children.Add(Line(ActionButton("Undo stroke", () =>
+        tools.Children.Add(RustyUi.Toolbar(ActionButton("Undo stroke", () =>
         {
             if (padStrokes.Count > 0 && padPointer == null) padStrokes.RemoveAt(padStrokes.Count - 1);
             PaintPad();
