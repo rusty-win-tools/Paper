@@ -8,6 +8,14 @@ namespace RustyPreview;
 
 public sealed partial class MainWindow
 {
+    private void AddMarkStyle(bool stroke, bool text)
+    {
+        fontPoints.Visibility = ShowIf(!stroke);
+        penPoints.Visibility = ShowIf(stroke);
+        tools.Children.Add(markStyle);
+        if (text) tools.Children.Add(strong);
+    }
+
     private void BuildMarkTools(bool signing)
     {
         if (textArea is { } area)
@@ -18,9 +26,7 @@ public sealed partial class MainWindow
                 ? "The outlined area will be white. Leave text empty for a white patch. This is not redaction."
                 : "Enter text for the outlined box. It will shrink to fit."));
             tools.Children.Add(wording);
-            tools.Children.Add(fontPoints);
-            tools.Children.Add(strong);
-            tools.Children.Add(ink);
+            AddMarkStyle(false, true);
             editor = new(() => true, () =>
             {
                 if (!replace && string.IsNullOrWhiteSpace(wording.Text))
@@ -32,7 +38,7 @@ public sealed partial class MainWindow
                     bold = strong.IsChecked == true
                 };
             }, Marks.GetArrayLength());
-            tools.Children.Add(Line(ActionButton("Apply", CommitEditorAsync, true), ActionButton("Cancel box", LeaveToolAsync)));
+            tools.Children.Add(RustyUi.Toolbar(ActionButton("Apply", CommitEditorAsync, true), ActionButton("Cancel box", LeaveToolAsync)));
             return;
         }
         string[] codes = signing ? ["signature", "freehand", "redact", "select"] : ["select", "text", "replace", "check", "cross", "highlight", "pen"];
@@ -65,16 +71,10 @@ public sealed partial class MainWindow
             "redact" => "Drag across sensitive areas. Leave a generous margin. Only the flat PDF copy removes the underlying content.",
             _ => "Click to place a mark, or drag to size it."
         }));
-        if (tool is "text" or "replace")
-        {
-            tools.Children.Add(wording);
-            tools.Children.Add(fontPoints);
-            tools.Children.Add(strong);
-        }
-        else if (tool is "check" or "cross") tools.Children.Add(fontPoints);
+        if (tool is "text" or "replace") tools.Children.Add(wording);
         if (tool == "signature") ShowPad();
-        if (tool is not ("redact" or "highlight" or "select")) tools.Children.Add(ink);
-        if (tool is "pen" or "signature" or "freehand") tools.Children.Add(penPoints);
+        if (tool is not ("redact" or "highlight" or "select"))
+            AddMarkStyle(tool is "pen" or "signature" or "freehand", tool is "text" or "replace");
         if (tool == "redact")
         {
             tools.Children.Add(Note($"{info.GetProperty("redactions")} redactions across this document. Review every box before saving."));
@@ -116,12 +116,14 @@ public sealed partial class MainWindow
         fieldControl = null;
         var fields = info.GetProperty("fields");
         int total = Pages.EnumerateArray().Sum(page => page.GetProperty("fields").GetInt32());
-        tools.Children.Add(Heading($"Fields · {fields.GetArrayLength()} here, {total} total"));
+        tools.Children.Add(Row(Heading("Editable fields"), new Grid(), RustyUi.Badge($"{total} total")));
         if (info.GetProperty("skipped").GetInt32() > 0)
             tools.Children.Add(Note($"{info.GetProperty("skipped")} unsupported or read-only fields in the document. Verify the preview."));
         if (fields.GetArrayLength() == 0)
         {
-            tools.Children.Add(Note("This page has no editable fields. Use Fill & edit to place text or check marks, or choose another page."));
+            tools.Children.Add(RustyUi.Empty("\uE9D5", "No fields on this page",
+                total == 0 ? "Use Fill & edit to add text or check marks." : "Move to the next field or find one by name."));
+            tools.Children.Add(ActionButton("Place text or marks", () => { GoTo((int)Desk.Edit); return Task.CompletedTask; }, total == 0));
         }
         else
         {
@@ -129,7 +131,7 @@ public sealed partial class MainWindow
             selectedField = Math.Clamp(selectedField, 0, fields.GetArrayLength() - 1);
             var choose = new ComboBox
             {
-                Header = "Field on this page", HorizontalAlignment = HorizontalAlignment.Stretch,
+                Header = $"On this page · {fields.GetArrayLength()}", HorizontalAlignment = HorizontalAlignment.Stretch,
                 ItemsSource = fields.EnumerateArray().Select((item, i) => $"{i + 1} · {item.GetProperty("name")}").ToArray(),
                 SelectedIndex = selectedField
             };
@@ -165,7 +167,7 @@ public sealed partial class MainWindow
                     break;
                 case "choice":
                     var options = spec.GetProperty("options").EnumerateArray().ToArray();
-                    var list = new ComboBox { Header = "Choice", ItemsSource = options.Select(item => item[1].GetString()).ToArray(),
+                    var list = new ComboBox { Header = "Choice", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = options.Select(item => item[1].GetString()).ToArray(),
                         SelectedIndex = Array.FindIndex(options, item => item[0].GetString() == value) };
                     tools.Children.Add(list);
                     fieldControl = list;
@@ -185,17 +187,17 @@ public sealed partial class MainWindow
             }
             string initial = read();
             editor = new(() => read() != initial, () => new { op = "field", index, value = read() });
-            tools.Children.Add(Line(
+            tools.Children.Add(RustyUi.Toolbar(
                 ActionButton("Apply", CommitEditorAsync, true),
-                ActionButton("Reset", () => ApplyAsync(new { op = "field", index }, commit: false))));
+                ActionButton("Reset", () => ApplyAsync(new { op = "field", index }, commit: false)),
+                ActionButton("Next field", NextFieldAsync)));
         }
         if (total == 0) return;
-        tools.Children.Add(ActionButton("Next field", NextFieldAsync));
+        if (fields.GetArrayLength() == 0) tools.Children.Add(ActionButton("Next field", NextFieldAsync, true));
         var query = new TextBox { Header = "Find field by name", Text = fieldQuery, MaxLength = 160 };
         query.TextChanged += (_, _) => fieldQuery = query.Text;
-        var results = new ListView { MaxHeight = 190 };
+        var results = new ListView { MaxHeight = 240, ItemContainerStyle = StyleFor("ResultItem") };
         AutomationProperties.SetName(results, "Matching form fields in document order");
-        tools.Children.Add(query);
         Task FindFieldsAsync() => RunPaperAsync(async () =>
         {
             fieldQuery = query.Text.Trim();
@@ -206,8 +208,14 @@ public sealed partial class MainWindow
                 var title = field.GetProperty("name").GetString() ?? "";
                 if (!title.Contains(fieldQuery, StringComparison.OrdinalIgnoreCase)) continue;
                 var changed = field.GetProperty("edited").GetBoolean() ? " · edited" : "";
-                results.Items.Add(new TextBlock { Text = $"p. {field.GetProperty("page").GetInt32() + 1} · {title}\n{field.GetProperty("kind")}{changed}", Tag = field,
-                    TextTrimming = TextTrimming.CharacterEllipsis });
+                int page = field.GetProperty("page").GetInt32() + 1;
+                var kind = $"{field.GetProperty("kind")}{changed}";
+                var entry = RustyUi.Cells((new StackPanel { Children = { RustyUi.Cell(title), Caption(kind) } }, 3),
+                    (RustyUi.Cell($"p. {page}", numeric: true), 1));
+                entry.Tag = field;
+                AutomationProperties.SetName(entry, $"{title}, {kind}, page {page}");
+                ToolTipService.SetToolTip(entry, title);
+                results.Items.Add(entry);
             }
             if (results.Items.Count == 0) Notify("No matching fields.");
         }, commit: false);
@@ -217,7 +225,12 @@ public sealed partial class MainWindow
             args.Handled = true;
             await GuardAsync(FindFieldsAsync);
         };
-        tools.Children.Add(ActionButton("Find fields", FindFieldsAsync));
+        var find = IconButton("\uE721", "Find fields (Enter)");
+        find.VerticalAlignment = VerticalAlignment.Bottom;
+        find.Click += async (_, _) => await GuardAsync(FindFieldsAsync);
+        var search = RustyUi.Cells((query, 1), (find, 1));
+        search.ColumnDefinitions[1].Width = GridLength.Auto;
+        tools.Children.Add(search);
         results.SelectionChanged += async (_, _) =>
         {
             if (results.SelectedItem is FrameworkElement { Tag: JsonElement selected })
@@ -242,14 +255,14 @@ public sealed partial class MainWindow
 
     private void BuildPageList()
     {
-        var pages = new ListView { MaxHeight = 292, CanReorderItems = true, CanDragItems = true, AllowDrop = true,
+        var pages = new ListView { MaxHeight = 274, CanReorderItems = true, CanDragItems = true, AllowDrop = true, ItemContainerStyle = StyleFor("ResultItem"),
             IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.Single };
         AutomationProperties.SetName(pages, "Document page order. Drag a page to reorder.");
         for (int n = 0; n < PageCount; n++)
         {
             var page = Pages[n];
             var source = page.GetProperty("source");
-            var thumb = new Image { Width = 59, Height = 71, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
+            var thumb = new Image { Width = 44, Height = 56, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
             int index = n;
             thumb.Loaded += async (_, _) =>
             {
@@ -262,10 +275,12 @@ public sealed partial class MainWindow
                 });
             };
             var name = source.ValueKind == JsonValueKind.Null ? "Blank" : $"Original {source.GetInt32() + 1}";
-            var caption = Note($"{n + 1} · {name}\n{page.GetProperty("turn").GetInt32() * 90}° · {page.GetProperty("marks")} marks");
-            caption.VerticalAlignment = VerticalAlignment.Center;
-            var item = Line(thumb, caption);
+            var detail = $"{page.GetProperty("turn").GetInt32() * 90}° · {page.GetProperty("marks")} marks";
+            var caption = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { RustyUi.Cell(name), Caption(detail) } };
+            var item = Row(thumb, caption, RustyUi.Cell($"{n + 1}", numeric: true));
+            item.Padding = new Thickness(0, 4, 0, 4);
             item.Tag = n;
+            AutomationProperties.SetName(item, $"Page {n + 1}, {name}, {detail}");
             pages.Items.Add(item);
         }
         pages.SelectedIndex = PageIndex;
@@ -292,31 +307,34 @@ public sealed partial class MainWindow
             if (target >= 0 && from != target) await GuardAsync(() => ApplyAsync(new { op = "move", from, target }));
         };
         pages.Loaded += (_, _) => { if (pages.SelectedItem != null) pages.ScrollIntoView(pages.SelectedItem); };
-        tools.Children.Add(Note("Drag to reorder. Double-click the current page to edit."));
+        tools.Children.Add(Note("Drag to reorder or use Ctrl+Left / Right. Press Enter or double-click to edit."));
         tools.Children.Add(pages);
     }
 
     private void BuildPageTools()
     {
-        tools.Children.Add(Heading($"{PageWidth:0.#} × {PageHeight:0.#} pt"));
+        tools.Children.Add(Row(Heading($"Page {PageIndex + 1}"), new Grid(), RustyUi.Badge($"{PageWidth:0.#} × {PageHeight:0.#} pt")));
         BuildPageList();
-        tools.Children.Add(Line(
+        tools.Children.Add(RustyUi.Toolbar(
             ActionButton("Rotate left", () => ApplyAsync(new { op = "rotate", clockwise = false })),
             ActionButton("Rotate right", () => ApplyAsync(new { op = "rotate", clockwise = true }))));
-        var target = new NumberBox { Header = "Position", Minimum = 1, Maximum = PageCount, Value = PageIndex + 1, Width = 104 };
+        var target = new NumberBox { Header = "Position", Minimum = 1, Maximum = PageCount, Value = PageIndex + 1, MinWidth = 0 };
         var move = ActionButton("Move here", () => ApplyAsync(new { op = "move", target = (int)target.Value - 1 }));
         move.VerticalAlignment = VerticalAlignment.Bottom;
-        tools.Children.Add(Line(target, move));
+        var position = RustyUi.Cells((target, 1), (move, 1));
+        position.ColumnDefinitions[1].Width = GridLength.Auto;
+        tools.Children.Add(position);
         var earlier = ActionButton("Earlier", () => ApplyAsync(new { op = "move", target = PageIndex - 1 }));
         var later = ActionButton("Later", () => ApplyAsync(new { op = "move", target = PageIndex + 1 }));
         earlier.IsEnabled = PageIndex > 0;
         later.IsEnabled = PageIndex + 1 < PageCount;
-        tools.Children.Add(Line(earlier, later));
-        var size = new ComboBox { Header = "Blank sheet size", ItemsSource = new[] { "Same size", "A4", "US Letter" }, SelectedIndex = 0 };
+        tools.Children.Add(RustyUi.Toolbar(earlier, later));
+        var size = new ComboBox { Header = "Blank sheet size", HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "Same size", "A4", "US Letter" }, SelectedIndex = 0 };
         tools.Children.Add(size);
-        tools.Children.Add(Line(ActionButton("Duplicate", () => ApplyAsync(new { op = "duplicate" })),
+        tools.Children.Add(RustyUi.Toolbar(ActionButton("Duplicate", () => ApplyAsync(new { op = "duplicate" })),
             ActionButton("Add blank", () => ApplyAsync(new { op = "blank", paper = size.SelectedItem?.ToString() }))));
-        tools.Children.Add(Line(ActionButton("Reverse order", () => ApplyAsync(new { op = "reverse" })),
+        tools.Children.Add(RustyUi.Toolbar(ActionButton("Reverse order", () => ApplyAsync(new { op = "reverse" })),
             ActionButton("Delete", async () =>
             {
                 if (await ConfirmAsync($"Delete page {PageIndex + 1}?", "Remove it from this copy only.", "Delete"))
@@ -358,10 +376,12 @@ public sealed partial class MainWindow
         }
         int reviewed = info.GetProperty("redactions").GetInt32();
         bool canForm = info.GetProperty("canForm").GetBoolean();
-        tools.Children.Add(Heading($"{PageCount} pages · {reviewed} redactions"));
+        tools.Children.Add(RustyUi.Toolbar(RustyUi.Badge(PageCount == 1 ? "1 page" : $"{PageCount} pages"),
+            RustyUi.Badge(reviewed == 1 ? "1 redaction" : $"{reviewed} redactions")));
         AddReviewBox();
         var form = new CheckBox { Content = "Keep interactive fields", IsEnabled = canForm };
-        var resolution = new ComboBox { Header = "Flat PDF resolution", ItemsSource = new[] { "120 dpi", "180 dpi", "240 dpi", "300 dpi" }, SelectedIndex = 1 };
+        var resolution = new ComboBox { Header = "Flat PDF resolution", HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "120 dpi", "180 dpi", "240 dpi", "300 dpi" }, SelectedIndex = 1 };
         var description = Note("A flat copy contains only page images. Text, links, fields and digital certificates are not preserved.");
         form.Checked += (_, _) =>
         {
@@ -373,10 +393,11 @@ public sealed partial class MainWindow
             resolution.IsEnabled = true;
             description.Text = "A flat copy contains only page images. Text, links, fields and digital certificates are not preserved.";
         };
-        tools.Children.Add(form);
-        if (!canForm) tools.Children.Add(Note("Interactive export requires only field changes, on the original unsigned pages."));
-        tools.Children.Add(description);
-        tools.Children.Add(resolution);
+        var format = new StackPanel { Spacing = 8, Children = { form } };
+        if (!canForm) format.Children.Add(Note("Interactive export requires only field changes, on the original unsigned pages."));
+        format.Children.Add(description);
+        format.Children.Add(resolution);
+        tools.Children.Add(RustyUi.Inset(format));
         tools.Children.Add(copyName);
         tools.Children.Add(ActionButton("Choose folder and save…", () => RunPaperAsync(async () =>
         {

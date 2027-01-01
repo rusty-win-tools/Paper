@@ -67,16 +67,20 @@ public sealed partial class MainWindow
     private void BuildReader()
     {
         int count = reading.GetProperty("count").GetInt32();
-        tools.Children.Add(Heading("Windows OCR"));
+        tools.Children.Add(Row(Heading("Windows OCR"), new Grid(), RustyUi.Badge($"{count} / {PageCount} pages")));
         tools.Children.Add(Note("Read rendered pages on this PC, including edits and redactions. Editing a page clears only its own recognized text."));
         tools.Children.Add(recognitionLanguage);
-        tools.Children.Add(Line(ActionButton("Read page", () => ReadTextAsync(false), true),
+        tools.Children.Add(RustyUi.Toolbar(ActionButton("Read page", () => ReadTextAsync(false), true),
             ActionButton("Read all", () => ReadTextAsync(true))));
-        tools.Children.Add(Note($"{count} of {PageCount} pages read. Check the results for recognition errors."));
+        if (count > 0) tools.Children.Add(Note("Check the recognized text for errors before sharing."));
         tools.Children.Add(searchText);
         tools.Children.Add(ActionButton("Find words", FindAsync));
         tools.Children.Add(searchResults);
-        if (count == 0) return;
+        if (count == 0)
+        {
+            tools.Children.Add(RustyUi.Empty("\uE721", "No pages read yet", "Read a page to search, copy or redact its text."));
+            return;
+        }
         if (reading.GetProperty("language").GetString() is string language)
         {
             tools.Children.Add(Heading($"Page {PageIndex + 1} · {language}"));
@@ -95,7 +99,8 @@ public sealed partial class MainWindow
             }
         }
         else tools.Children.Add(Note("Read this page to see its text."));
-        tools.Children.Add(Note($"Export only the {count} recognized pages in document order, with page breaks."));
+        tools.Children.Add(Heading("Export text"));
+        tools.Children.Add(Note($"Only the {count} recognized pages are saved, in document order with page breaks."));
         var textName = new TextBox { Header = "New text file (without .txt)", Text = $"{Path.GetFileNameWithoutExtension(FileName)} - OCR", MaxLength = 180 };
         tools.Children.Add(textName);
         tools.Children.Add(ActionButton("Save text to folder…", () => RunPaperAsync(async () =>
@@ -141,7 +146,7 @@ public sealed partial class MainWindow
         searchResults.Children.Add(Row(before, position, after));
         searchResults.Children.Add(ActionButton("Show match", () => RunPaperAsync(() => ShowAsync(hit))));
         searchResults.Children.Add(Note("Partial matches select whole words. Check the proposed areas manually."));
-        searchResults.Children.Add(Line(ActionButton("Redact one", () => EditHitsAsync(false)),
+        searchResults.Children.Add(RustyUi.Toolbar(ActionButton("Redact one", () => EditHitsAsync(false)),
             ActionButton("Redact all", () => EditHitsAsync(true))));
         var replacement = new TextBox { Header = "Correction (not a redaction)", AcceptsReturn = true,
             MaxLength = 4000, TextWrapping = TextWrapping.Wrap, MaxHeight = 120 };

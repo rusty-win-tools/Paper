@@ -25,7 +25,7 @@ public sealed partial class MainWindow
         if (info.GetProperty("redactions").GetInt32() == 0) return;
         var pages = Pages.EnumerateArray().Select((p, i) => (i, count: p.GetProperty("redactions").GetInt32()))
             .Where(p => p.count > 0).ToArray();
-        var review = new ComboBox { Header = "Review redactions", PlaceholderText = "Jump to a page",
+        var review = new ComboBox { Header = "Review redactions", PlaceholderText = "Jump to a page", HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = pages.Select(p => $"Page {p.i + 1} · {p.count} boxes").ToArray(),
             SelectedIndex = Array.FindIndex(pages, p => p.i == PageIndex) };
         review.SelectionChanged += async (_, _) =>
@@ -37,7 +37,7 @@ public sealed partial class MainWindow
         var boxes = Marks.EnumerateArray().Select((mark, index) => (mark, index))
             .Where(m => m.mark.GetProperty("label").GetString() == "Redaction").ToArray();
         if (boxes.Length == 0) return;
-        var choose = new ComboBox { PlaceholderText = "Inspect a box on this page",
+        var choose = new ComboBox { PlaceholderText = "Inspect a box on this page", HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = boxes.Select((m, n) => $"Box {n + 1} · mark {m.index + 1}").ToArray() };
         AutomationProperties.SetName(choose, "Inspect a redaction");
         choose.SelectionChanged += async (_, _) =>
@@ -90,20 +90,20 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap, MaxLength = 4000, MaxHeight = 148 };
         var bold = new CheckBox { Content = "Bold", IsChecked = text && style.GetProperty("bold").GetBoolean() };
         var opaque = new CheckBox { Content = "White fill", IsChecked = text && style.GetProperty("opaque").GetBoolean() };
-        var size = new NumberBox { Header = text ? "Type size (pt)" : "Stroke (pt)", Minimum = text ? 5 : .4,
+        var size = new NumberBox { Header = text ? "Type size (pt)" : "Stroke (pt)", Minimum = text ? 5 : .4, MinWidth = 0,
             Maximum = text ? 120 : 12, Value = hasStyle ? style.GetProperty(text ? "size" : "width").GetDouble() : 2 };
-        var color = new ComboBox { Header = "Ink", ItemsSource = ink.ItemsSource, SelectedIndex = mark.GetProperty("color").GetInt32() };
-        if (text) { tools.Children.Add(body); tools.Children.Add(Line(bold, opaque)); }
-        if (hasStyle) tools.Children.Add(size);
-        if (hasStyle || mark.GetProperty("label").GetString() is "Check mark" or "Cross") tools.Children.Add(color);
-        NumberBox Coordinate(string label, int part) => new() { Header = label, Width = 117,
+        var color = new ComboBox { Header = "Ink", ItemsSource = ink.ItemsSource, SelectedIndex = mark.GetProperty("color").GetInt32(),
+            HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (text) { tools.Children.Add(body); tools.Children.Add(RustyUi.Toolbar(bold, opaque)); }
+        if (hasStyle) tools.Children.Add(RustyUi.Cells((size, 1), (color, 1.15)));
+        else if (mark.GetProperty("label").GetString() is "Check mark" or "Cross") tools.Children.Add(color);
+        NumberBox Coordinate(string label, int part) => new() { Header = label, MinWidth = 0,
             Minimum = 0, Maximum = 14400, Value = area[part].GetDouble() };
         var x = Coordinate("Left (pt)", 0);
         var y = Coordinate("Top (pt)", 1);
         var width = Coordinate("Width (pt)", 2);
         var height = Coordinate("Height (pt)", 3);
-        tools.Children.Add(Line(x, y));
-        tools.Children.Add(Line(width, height));
+        tools.Children.Add(RustyUi.Tiles(new[] { x, y, width, height }, 104, 2));
         int index = selectedMark;
         (string, bool, bool, double, int, double, double, double, double) Values() =>
             (body.Text, bold.IsChecked == true, opaque.IsChecked == true, size.Value, color.SelectedIndex,
@@ -122,12 +122,12 @@ public sealed partial class MainWindow
             };
         }, index);
         tools.Children.Add(Note("Apply changes before dragging. Moving to another page or tool also applies these values."));
-        tools.Children.Add(Line(ActionButton("Apply", CommitEditorAsync, true), ActionButton("Discard edits", () =>
+        tools.Children.Add(RustyUi.Toolbar(ActionButton("Apply", CommitEditorAsync, true), ActionButton("Discard edits", () =>
         {
             RefreshDesk();
             return Task.CompletedTask;
         })));
-        tools.Children.Add(Line(ActionButton("Duplicate", DuplicateMarkAsync), ActionButton("Remove", DeleteMarkAsync)));
+        tools.Children.Add(RustyUi.Toolbar(ActionButton("Duplicate", DuplicateMarkAsync), ActionButton("Remove", DeleteMarkAsync)));
     }
 
     private Task DuplicateMarkAsync() => ApplyAsync(new { op = "duplicate_mark", index = selectedMark }, Marks.GetArrayLength());
